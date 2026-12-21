@@ -46,7 +46,7 @@ async function gemini(parts) {
   const body = { model: MODELS[MI], messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
   let lastErr = '';
   for (let t = 0; t < 6; t++) {
-    const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
+    const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/vnd.github+json, application/json', 'X-GitHub-Api-Version': '2022-11-28', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
     if (r.status === 429 || r.status >= 500) { lastErr = r.status + ' ' + (await r.text().catch(() => '')).slice(0, 160); console.log('IA', lastErr); if (MODELS.length > 1) { MI = (MI + 1) % MODELS.length; body.model = MODELS[MI]; } await sleep(6000 * (t + 1)); continue; }
     const raw = await r.text().catch(() => ''); let j = {}; try { j = JSON.parse(raw); } catch (_) { NOACT = 'respuesta no JSON (' + r.status + '): ' + raw.slice(0, 150); console.log(NOACT); } if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
     const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
