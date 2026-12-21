@@ -28,16 +28,17 @@ async function gemini(parts) {
   const content = parts.map(p => p.text ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: 'data:' + p.inline_data.mime_type + ';base64,' + p.inline_data.data } });
   const tools = DECLS.map(d => ({ type: 'function', function: { name: d.name, description: d.description, parameters: toJson(d.parameters) } }));
   const body = { model: MODELS[MI], messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
+  let lastErr = '';
   for (let t = 0; t < 6; t++) {
     const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
-    if (r.status === 429 || r.status >= 500) { if (MODELS.length > 1) { MI = (MI + 1) % MODELS.length; body.model = MODELS[MI]; } await sleep(6000 * (t + 1)); continue; }
+    if (r.status === 429 || r.status >= 500) { lastErr = r.status + ' ' + (await r.text().catch(() => '')).slice(0, 160); console.log('IA', lastErr); if (MODELS.length > 1) { MI = (MI + 1) % MODELS.length; body.model = MODELS[MI]; } await sleep(6000 * (t + 1)); continue; }
     const j = await r.json().catch(() => ({})); if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
     const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
     if (!tc || !tc[0]) return null;
     let args = {}; try { args = JSON.parse(tc[0].function.arguments || '{}'); } catch (_) { /* vacío */ }
     return { name: tc[0].function.name, args };
   }
-  throw new Error('La IA gratuita alcanzó su límite. Intenta en unos minutos.');
+  throw new Error('La IA gratuita alcanzó su límite. Intenta en unos minutos. (' + lastErr + ')');
 }
 const toJson = s => { const o = { type: String(s.type).toLowerCase() }; if (s.properties) { o.properties = {}; for (const k in s.properties) o.properties[k] = toJson(s.properties[k]); } if (s.required) o.required = s.required; return o; };
 const CONOCIDOS = [[/carne\s*-?\s*mart/i, 'https://ux.uxserv.com.mx:4430/neptune/facturacion/ZNAD_PORTAL_FACTURACION_V2.html?sap-client=100']];
@@ -81,7 +82,7 @@ async function run(job) {
       await sleep(3500);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
       const html = (await page.content()).slice(0, 5000);
-      const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
+      const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Solo llena lo que el portal pida; si un dato falta o está incompleto (ID de tienda, hora, etc.) búscalo en la imagen o en los datos, aproxímalo razonablemente o prueba sin él, pero NO te detengas por eso: intenta enviar el formulario. Usa imposible SOLO si hay reCAPTCHA invisible que bloquea, o el portal rechaza definitivamente el ticket tras intentarlo. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
       const c = await gemini([{ text: instr }, { inline_data: { mime_type: 'image/jpeg', data: shot } }, { text: 'HTML parcial de la página:\n' + html }]);
       if (!c) { hist.push('(sin acción)'); continue; }
       const a = c.args || {}; let res = '';
@@ -105,7 +106,7 @@ async function run(job) {
     if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en los portales probados.' });
   } catch (er) {
     const n = (job.datos && job.datos.reintentos) || 0;
-    if (/alcanz[oó] su l[ií]mite/.test(er.message) && n < 8) await upd(job.id, { estado: 'pendiente', mensaje: 'Esperando cupo de la IA gratuita…', datos: Object.assign({}, job.datos, { reintentos: n + 1 }) });
+    if (/alcanz[oó] su l[ií]mite/.test(er.message) && n < 8) await upd(job.id, { estado: 'pendiente', mensaje: 'Esperando cupo de la IA gratuita… ' + String(er.message).slice(-200), datos: Object.assign({}, job.datos, { reintentos: n + 1 }) });
     else await upd(job.id, { estado: 'error', mensaje: er.message });
   }
   await br.close();
