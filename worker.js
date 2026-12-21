@@ -80,7 +80,7 @@ async function run(job) {
     for (let i = 0; i < 22 && !fin && !skip; i++) {
       await sleep(3500);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
-      const html = (await page.content()).slice(0, 9000);
+      const html = (await page.content()).slice(0, 5000);
       const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
       const c = await gemini([{ text: instr }, { inline_data: { mime_type: 'image/jpeg', data: shot } }, { text: 'HTML parcial de la página:\n' + html }]);
       if (!c) { hist.push('(sin acción)'); continue; }
