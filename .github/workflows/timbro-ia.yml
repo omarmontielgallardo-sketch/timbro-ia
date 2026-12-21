@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+permissions:
+  contents: read
+  models: read
 concurrency:
   group: timbro-ia
   cancel-in-progress: false
@@ -22,6 +25,6 @@ jobs:
           ONCE: '1'
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          AI_API_KEY: ${{ secrets.AI_API_KEY }}
-          AI_BASE_URL: https://openrouter.ai/api/v1
-          AI_MODEL: google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free
+          AI_API_KEY: ${{ secrets.GITHUB_TOKEN }}
+          AI_BASE_URL: https://models.github.ai/inference
+          AI_MODEL: openai/gpt-4o-mini
