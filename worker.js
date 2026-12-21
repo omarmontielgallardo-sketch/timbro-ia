@@ -79,7 +79,7 @@ async function run(job) {
     await upd(job.id, { portal: cands[ci], estado: 'trabajando', mensaje: 'Abriendo ' + new URL(cands[ci]).hostname + '…' });
     try { await page.goto(cands[ci], { waitUntil: 'domcontentloaded', timeout: 45000 }); } catch (_) { continue; }
     for (let i = 0; i < 22 && !fin && !skip; i++) {
-      await sleep(3500);
+      await sleep(2200);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
       const html = (await page.content()).slice(0, 5000);
       const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Solo llena lo que el portal pida; si un dato falta o está incompleto (ID de tienda, hora, etc.) búscalo en la imagen o en los datos, aproxímalo razonablemente o prueba sin él, pero NO te detengas por eso: intenta enviar el formulario. Usa imposible SOLO si hay reCAPTCHA invisible que bloquea, o el portal rechaza definitivamente el ticket tras intentarlo. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
