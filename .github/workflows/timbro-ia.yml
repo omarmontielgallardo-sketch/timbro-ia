@@ -34,5 +34,5 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
-          AI_BASE_URL: https://generativelanguage.googleapis.com/v1beta/openai
-          AI_MODEL: gemini-2.5-flash,gemini-2.0-flash
+          AI_BASE_URL: https://openrouter.ai/api/v1
+          AI_MODEL: meta-llama/llama-4-maverick:free,meta-llama/llama-4-scout:free,google/gemma-3-27b-it:free,openrouter/free
