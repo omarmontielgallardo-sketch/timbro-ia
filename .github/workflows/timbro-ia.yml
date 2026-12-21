@@ -35,4 +35,4 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           AI_API_KEY: ${{ secrets.GITHUB_TOKEN }}
           AI_BASE_URL: https://models.github.ai/inference
-          AI_MODEL: openai/gpt-4o-mini
+          AI_MODEL: openai/gpt-4.1,openai/gpt-4o,openai/gpt-4o-mini
