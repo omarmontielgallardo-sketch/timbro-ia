@@ -39,18 +39,39 @@ async function gemini(parts) {
   throw new Error('La IA gratuita alcanzó su límite. Intenta en unos minutos.');
 }
 const toJson = s => { const o = { type: String(s.type).toLowerCase() }; if (s.properties) { o.properties = {}; for (const k in s.properties) o.properties[k] = toJson(s.properties[k]); } if (s.required) o.required = s.required; return o; };
+async function buscar(page, d) {
+  const q = (d.comercio || '') + ' facturación electrónica ticket México';
+  const bad = /wikipedia|facebook|youtube|instagram|tiktok|twitter|x\.com|reddit|pinterest|linkedin|mercadolibre|amazon\./i;
+  const out = [];
+  const add = u => { try { const h = new URL(u); if (!/^https?:$/.test(h.protocol) || bad.test(h.hostname) || out.some(x => new URL(x).hostname === h.hostname && new URL(x).pathname === h.pathname)) return; out.push(h.href); } catch (_) {} };
+  for (const url of ['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), 'https://www.bing.com/search?q=' + encodeURIComponent(q)]) {
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      const links = await page.evaluate(() => [...document.querySelectorAll('a.result__a, li.b_algo h2 a')].map(a => a.href));
+      for (const l of links) { let u = l; try { const x = new URL(l); if (x.searchParams.get('uddg')) u = x.searchParams.get('uddg'); } catch (_) {} add(u); }
+    } catch (_) {}
+    if (out.length >= 4) break;
+  }
+  return out.slice(0, 5);
+}
 async function run(job) {
   await upd(job.id, { estado: 'trabajando', mensaje: 'Abriendo el portal…' });
   const br = await chromium.launch({ headless: true });
   const page = await br.newPage({ viewport: { width: 1280, height: 900 } });
   const hist = []; let fin = false;
   try {
-    await page.goto(job.portal, { waitUntil: 'domcontentloaded', timeout: 45000 });
-    for (let i = 0; i < 30 && !fin; i++) {
+    let cands = job.portal ? [job.portal] : [];
+    if (!cands.length) { await upd(job.id, { mensaje: 'Buscando el portal de facturación de ' + (job.datos.comercio || 'el comercio') + '…' }); cands = await buscar(page, job.datos); }
+    if (!cands.length) throw new Error('No encontré el portal de facturación de ' + (job.datos.comercio || 'este comercio') + '. Pega la dirección en el ticket.');
+    for (let ci = 0; ci < cands.length && !fin; ci++) {
+    let skip = false; hist.length = 0;
+    await upd(job.id, { portal: cands[ci], estado: 'trabajando', mensaje: 'Abriendo ' + new URL(cands[ci]).hostname + '…' });
+    try { await page.goto(cands[ci], { waitUntil: 'domcontentloaded', timeout: 45000 }); } catch (_) { continue; }
+    for (let i = 0; i < 22 && !fin && !skip; i++) {
       await sleep(1200);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
       const html = (await page.content()).slice(0, 9000);
-      const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
+      const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
       const c = await gemini([{ text: instr }, { inline_data: { mime_type: 'image/jpeg', data: shot } }, { text: 'HTML parcial de la página:\n' + html }]);
       if (!c) { hist.push('(sin acción)'); continue; }
       const a = c.args || {}; let res = '';
@@ -66,11 +87,12 @@ async function run(job) {
           if (!txt) throw new Error('El cliente no respondió el captcha');
           await page.fill(a.campo, txt); await upd(job.id, { estado: 'trabajando', captcha_img: null, mensaje: 'Continuando…' }); res = 'captcha escrito';
         } else if (c.name === 'terminado') { await upd(job.id, { estado: 'listo', mensaje: 'Factura solicitada; llegará al correo del contribuyente.' }); fin = true; }
-        else if (c.name === 'imposible') { await upd(job.id, { estado: 'error', mensaje: a.motivo || 'No se pudo continuar' }); fin = true; }
+        else if (c.name === 'imposible') { if (ci < cands.length - 1) { skip = true; } else { await upd(job.id, { estado: 'error', mensaje: a.motivo || 'No se pudo continuar' }); fin = true; } }
       } catch (er) { res = 'falló ' + c.name + ': ' + String(er.message).split('\n')[0]; }
       hist.push(res); if (hist.length > 12) hist.shift();
     }
-    if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en el portal.' });
+    }
+    if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en los portales probados.' });
   } catch (er) { await upd(job.id, { estado: 'error', mensaje: er.message }); }
   await br.close();
 }
