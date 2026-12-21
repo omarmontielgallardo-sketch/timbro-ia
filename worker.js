@@ -23,6 +23,21 @@ const DECLS = [
   { name: 'imposible', description: 'No se puede continuar (reCAPTCHA invisible, error del portal, falta un dato, etc.)', parameters: S({ motivo: str }, ['motivo']) },
 ];
 
+/* Camino rápido por comercio conocido: llena el formulario sin IA y luego la IA solo continúa */
+async function rapido(page, url, d, hist) {
+  if (!/ZNAD_PORTAL_FACTURACION/i.test(url) || !d.id_tienda || !d.folio_nota) return;
+  const f = String(d.fecha || '').split('-'); if (f.length !== 3) return;
+  try { await page.click('#ButtonInicialOK', { timeout: 6000 }); } catch (_) {}
+  await page.fill('#oInputRFC-inner', d.rfc || '');
+  await page.fill('#oDatePickerFecha-inner', f[2] + '/' + f[1] + '/' + f[0]); await page.keyboard.press('Enter');
+  await page.fill('#oInputTienda-inner', String(d.id_tienda).toUpperCase());
+  await page.fill('#oInputTicket-inner', String(d.folio_nota).toUpperCase());
+  await page.fill('#oInputImporte-inner', String(d.total));
+  await page.click('#ComboBoxMedio-arrow, #ComboBoxMedio', { timeout: 6000 });
+  await page.click('text=' + (d.medio_pago || 'Tarjeta de crédito'), { timeout: 6000 });
+  await page.click('#oButtonSearch', { timeout: 6000 });
+  hist.push('(formulario llenado y BUSCAR pulsado sin IA; continúa con lo que veas en pantalla)');
+}
 async function gemini(parts) {
   // Groq (compatible con OpenAI): gratis, sin tarjeta
   const content = parts.map(p => p.text ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: 'data:' + p.inline_data.mime_type + ';base64,' + p.inline_data.data } });
@@ -78,6 +93,7 @@ async function run(job) {
     let skip = false; hist.length = 0;
     await upd(job.id, { portal: cands[ci], estado: 'trabajando', mensaje: 'Abriendo ' + new URL(cands[ci]).hostname + '…' });
     try { await page.goto(cands[ci], { waitUntil: 'domcontentloaded', timeout: 45000 }); } catch (_) { continue; }
+    try { await rapido(page, cands[ci], job.datos, hist); } catch (er) { console.log('rapido falló', String(er.message).split('\n')[0]); }
     for (let i = 0; i < 22 && !fin && !skip; i++) {
       await sleep(2200);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
