@@ -103,7 +103,7 @@ async function run(job) {
       hist.push(res); if (hist.length > 12) hist.shift();
     }
     }
-    if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en los portales probados.' });
+    if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar. Portales: ' + cands.map(u => { try { return new URL(u).hostname; } catch (_) { return u; } }).join(', ') + '. Últimos pasos: ' + hist.slice(-3).join(' | ').slice(0, 260) });
   } catch (er) {
     const n = (job.datos && job.datos.reintentos) || 0;
     if (/alcanz[oó] su l[ií]mite/.test(er.message) && n < 8) await upd(job.id, { estado: 'pendiente', mensaje: 'Esperando cupo de la IA gratuita… ' + String(er.message).slice(-200), datos: Object.assign({}, job.datos, { reintentos: n + 1 }) });
