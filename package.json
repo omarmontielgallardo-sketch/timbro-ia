@@ -1,0 +1,11 @@
+{
+  "name": "timbro-worker",
+  "version": "1.0.0",
+  "private": true,
+  "main": "worker.js",
+  "scripts": { "start": "node worker.js" },
+  "dependencies": {
+    "@supabase/supabase-js": "latest",
+    "playwright": "1.49.0"
+  }
+}

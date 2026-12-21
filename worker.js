@@ -1,0 +1,90 @@
+// Worker de facturación asistida por IA (Groq, gratis). NO PROBADO: revisar antes de usar en producción.
+// Variables: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, AI_API_KEY, AI_BASE_URL, AI_MODEL (cualquier IA compatible con OpenAI: OpenRouter, Groq, etc.)
+// Lee claves de un archivo .env local (si existe)
+try { for (const l of require('fs').readFileSync(__dirname + '/.env', 'utf8').split(/\r?\n/)) { const m = l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/); if (m && !process.env[m[1]]) process.env[m[1]] = m[2].replace(/^['"]|['"]$/g, ''); } } catch (_) { /* sin .env */ }
+const { chromium } = require('playwright');
+const { createClient } = require('@supabase/supabase-js');
+
+const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+const KEY = (process.env.AI_API_KEY || process.env.GROQ_API_KEY);
+const MODEL = process.env.AI_MODEL || process.env.GROQ_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const upd = (id, o) => sb.from('timbro_jobs').update({ ...o, updated_at: new Date().toISOString() }).eq('id', id);
+
+const S = (props, req) => ({ type: 'OBJECT', properties: props, required: req });
+const str = { type: 'STRING' };
+const DECLS = [
+  { name: 'rellenar', description: 'Escribe texto en un campo (selector CSS)', parameters: S({ selector: str, valor: str }, ['selector', 'valor']) },
+  { name: 'click', description: 'Hace clic en un elemento (selector CSS o text=Texto visible)', parameters: S({ selector: str }, ['selector']) },
+  { name: 'elegir', description: 'Elige una opción de un select (selector CSS y valor o texto de la opción)', parameters: S({ selector: str, valor: str }, ['selector', 'valor']) },
+  { name: 'pedir_captcha', description: 'Hay un captcha de imagen o texto que se escribe: pide al cliente que lo escriba. selector = la imagen del captcha, campo = el input donde se escribe', parameters: S({ selector: str, campo: str }, ['selector', 'campo']) },
+  { name: 'terminado', description: 'La factura se solicitó con éxito (el portal confirmó)', parameters: { type: 'OBJECT', properties: { nota: str } } },
+  { name: 'imposible', description: 'No se puede continuar (reCAPTCHA invisible, error del portal, falta un dato, etc.)', parameters: S({ motivo: str }, ['motivo']) },
+];
+
+async function gemini(parts) {
+  // Groq (compatible con OpenAI): gratis, sin tarjeta
+  const content = parts.map(p => p.text ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: 'data:' + p.inline_data.mime_type + ';base64,' + p.inline_data.data } });
+  const tools = DECLS.map(d => ({ type: 'function', function: { name: d.name, description: d.description, parameters: toJson(d.parameters) } }));
+  const body = { model: MODEL, messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
+  for (let t = 0; t < 4; t++) {
+    const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
+    if (r.status === 429 || r.status >= 500) { await sleep(8000 * (t + 1)); continue; }
+    const j = await r.json(); if (!r.ok) throw new Error('IA: ' + ((j.error && j.error.message) || r.status));
+    const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
+    if (!tc || !tc[0]) return null;
+    let args = {}; try { args = JSON.parse(tc[0].function.arguments || '{}'); } catch (_) { /* vacío */ }
+    return { name: tc[0].function.name, args };
+  }
+  throw new Error('La IA gratuita alcanzó su límite. Intenta en unos minutos.');
+}
+const toJson = s => { const o = { type: String(s.type).toLowerCase() }; if (s.properties) { o.properties = {}; for (const k in s.properties) o.properties[k] = toJson(s.properties[k]); } if (s.required) o.required = s.required; return o; };
+async function run(job) {
+  await upd(job.id, { estado: 'trabajando', mensaje: 'Abriendo el portal…' });
+  const br = await chromium.launch({ headless: true });
+  const page = await br.newPage({ viewport: { width: 1280, height: 900 } });
+  const hist = []; let fin = false;
+  try {
+    await page.goto(job.portal, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    for (let i = 0; i < 30 && !fin; i++) {
+      await sleep(1200);
+      const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
+      const html = (await page.content()).slice(0, 9000);
+      const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
+      const c = await gemini([{ text: instr }, { inline_data: { mime_type: 'image/jpeg', data: shot } }, { text: 'HTML parcial de la página:\n' + html }]);
+      if (!c) { hist.push('(sin acción)'); continue; }
+      const a = c.args || {}; let res = '';
+      try {
+        if (c.name === 'rellenar') { await page.fill(a.selector, a.valor, { timeout: 8000 }); res = 'rellenó ' + a.selector; }
+        else if (c.name === 'click') { await page.click(a.selector, { timeout: 8000 }); res = 'clic ' + a.selector; }
+        else if (c.name === 'elegir') { await page.selectOption(a.selector, a.valor, { timeout: 8000 }); res = 'eligió ' + a.valor; }
+        else if (c.name === 'pedir_captcha') {
+          const img = (await page.locator(a.selector).first().screenshot()).toString('base64');
+          await upd(job.id, { estado: 'captcha', captcha_img: img, captcha_txt: null, mensaje: 'Escribe el texto de la imagen' });
+          let txt = null;
+          for (let k = 0; k < 120 && !txt; k++) { await sleep(3000); const { data } = await sb.from('timbro_jobs').select('captcha_txt').eq('id', job.id).single(); txt = data && data.captcha_txt; }
+          if (!txt) throw new Error('El cliente no respondió el captcha');
+          await page.fill(a.campo, txt); await upd(job.id, { estado: 'trabajando', captcha_img: null, mensaje: 'Continuando…' }); res = 'captcha escrito';
+        } else if (c.name === 'terminado') { await upd(job.id, { estado: 'listo', mensaje: 'Factura solicitada; llegará al correo del contribuyente.' }); fin = true; }
+        else if (c.name === 'imposible') { await upd(job.id, { estado: 'error', mensaje: a.motivo || 'No se pudo continuar' }); fin = true; }
+      } catch (er) { res = 'falló ' + c.name + ': ' + String(er.message).split('\n')[0]; }
+      hist.push(res); if (hist.length > 12) hist.shift();
+    }
+    if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en el portal.' });
+  } catch (er) { await upd(job.id, { estado: 'error', mensaje: er.message }); }
+  await br.close();
+}
+
+(async () => {
+  if (!KEY) { console.error('Falta AI_API_KEY'); process.exit(1); }
+  const once = !!process.env.ONCE, end = Date.now() + 4.5 * 60 * 1000;
+  for (;;) {
+    try {
+      const { data } = await sb.from('timbro_jobs').select('*').eq('estado', 'pendiente').order('created_at').limit(1);
+      if (data && data[0]) await run(data[0]);
+      else if (once) break; else await sleep(5000);
+    } catch (er) { console.error(er.message); if (once) break; await sleep(8000); }
+    if (once && Date.now() > end) break;
+  }
+  process.exit(0);
+})();
