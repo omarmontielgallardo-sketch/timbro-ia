@@ -28,9 +28,9 @@ async function gemini(parts) {
   const content = parts.map(p => p.text ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: 'data:' + p.inline_data.mime_type + ';base64,' + p.inline_data.data } });
   const tools = DECLS.map(d => ({ type: 'function', function: { name: d.name, description: d.description, parameters: toJson(d.parameters) } }));
   const body = { model: MODELS[MI], messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
-  for (let t = 0; t < 4; t++) {
+  for (let t = 0; t < 6; t++) {
     const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
-    if (r.status === 429 || r.status >= 500) { await sleep(8000 * (t + 1)); continue; }
+    if (r.status === 429 || r.status >= 500) { if (MODELS.length > 1) { MI = (MI + 1) % MODELS.length; body.model = MODELS[MI]; } await sleep(6000 * (t + 1)); continue; }
     const j = await r.json().catch(() => ({})); if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
     const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
     if (!tc || !tc[0]) return null;
@@ -78,7 +78,7 @@ async function run(job) {
     await upd(job.id, { portal: cands[ci], estado: 'trabajando', mensaje: 'Abriendo ' + new URL(cands[ci]).hostname + '…' });
     try { await page.goto(cands[ci], { waitUntil: 'domcontentloaded', timeout: 45000 }); } catch (_) { continue; }
     for (let i = 0; i < 22 && !fin && !skip; i++) {
-      await sleep(1200);
+      await sleep(3500);
       const shot = (await page.screenshot({ type: 'jpeg', quality: 60 })).toString('base64');
       const html = (await page.content()).slice(0, 9000);
       const instr = 'Eres un asistente que factura un ticket de compra en el portal oficial del comercio abierto en el navegador. El comercio del ticket es: ' + (job.datos.comercio || 'desconocido') + '. Si la página NO es el portal de facturación de ese comercio (o no se puede facturar ahí), usa imposible con motivo que empiece por NO_PORTAL. Para llegar al formulario puedes dar clic en enlaces como Facturación o Factura electrónica. Datos: Datos del ticket y del contribuyente (JSON): ' + JSON.stringify(job.datos) + '\nPasos ya hechos: ' + (hist.join(' | ') || 'ninguno') + '\nElige UNA herramienta para el siguiente paso. Llena todos los campos con los datos exactos; en uso de CFDI usa el que viene en los datos. Si hay un captcha de imagen/texto usa pedir_captcha; nunca intentes saltarlo. Si el portal usa reCAPTCHA invisible, no deja avanzar o falta un dato, usa imposible. Cuando el portal confirme que la factura se solicitó o se envió, usa terminado.';
@@ -103,7 +103,11 @@ async function run(job) {
     }
     }
     if (!fin) await upd(job.id, { estado: 'error', mensaje: 'La IA no logró terminar en los portales probados.' });
-  } catch (er) { await upd(job.id, { estado: 'error', mensaje: er.message }); }
+  } catch (er) {
+    const n = (job.datos && job.datos.reintentos) || 0;
+    if (/alcanz[oó] su l[ií]mite/.test(er.message) && n < 8) await upd(job.id, { estado: 'pendiente', mensaje: 'Esperando cupo de la IA gratuita…', datos: Object.assign({}, job.datos, { reintentos: n + 1 }) });
+    else await upd(job.id, { estado: 'error', mensaje: er.message });
+  }
   await br.close();
 }
 
