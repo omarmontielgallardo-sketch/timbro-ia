@@ -48,9 +48,9 @@ async function gemini(parts) {
   for (let t = 0; t < 6; t++) {
     const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
     if (r.status === 429 || r.status >= 500) { lastErr = r.status + ' ' + (await r.text().catch(() => '')).slice(0, 160); console.log('IA', lastErr); if (MODELS.length > 1) { MI = (MI + 1) % MODELS.length; body.model = MODELS[MI]; } await sleep(6000 * (t + 1)); continue; }
-    const j = await r.json().catch(() => ({})); if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
+    const raw = await r.text().catch(() => ''); let j = {}; try { j = JSON.parse(raw); } catch (_) { NOACT = 'respuesta no JSON (' + r.status + '): ' + raw.slice(0, 150); console.log(NOACT); } if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
     const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
-    if (!tc || !tc[0]) { const m0 = ((j.choices || [])[0] || {}); NOACT = 'sin acción: ' + String(((m0.message || {}).content) || '').slice(0, 120) + ' [' + (m0.finish_reason || (j.error && j.error.message) || '?') + ']'; console.log(NOACT); return null; }
+    if (!tc || !tc[0]) { const m0 = ((j.choices || [])[0] || {}); NOACT = 'sin acción: ' + String(((m0.message || {}).content) || '').slice(0, 120) + ' [' + (m0.finish_reason || (j.error && j.error.message) || (r.status + ' ' + raw.slice(0, 150))) + ']'; console.log(NOACT); return null; }
     let args = {}; try { args = JSON.parse(tc[0].function.arguments || '{}'); } catch (_) { /* vacío */ }
     return { name: tc[0].function.name, args };
   }
