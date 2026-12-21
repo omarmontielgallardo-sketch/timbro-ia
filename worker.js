@@ -7,7 +7,8 @@ const { createClient } = require('@supabase/supabase-js');
 
 const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 const KEY = (process.env.AI_API_KEY || process.env.GROQ_API_KEY);
-const MODEL = process.env.AI_MODEL || process.env.GROQ_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct';
+const MODELS = (process.env.AI_MODEL || process.env.GROQ_MODEL || 'google/gemma-4-31b-it:free,nvidia/nemotron-3.5-super-vl:free,google/gemma-4-26b-a4b-it:free').split(',').map(s => s.trim()).filter(Boolean);
+let MI = 0;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const upd = (id, o) => sb.from('timbro_jobs').update({ ...o, updated_at: new Date().toISOString() }).eq('id', id);
 
@@ -26,11 +27,11 @@ async function gemini(parts) {
   // Groq (compatible con OpenAI): gratis, sin tarjeta
   const content = parts.map(p => p.text ? { type: 'text', text: p.text } : { type: 'image_url', image_url: { url: 'data:' + p.inline_data.mime_type + ';base64,' + p.inline_data.data } });
   const tools = DECLS.map(d => ({ type: 'function', function: { name: d.name, description: d.description, parameters: toJson(d.parameters) } }));
-  const body = { model: MODEL, messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
+  const body = { model: MODELS[MI], messages: [{ role: 'user', content }], tools, tool_choice: 'required', temperature: 0.1, max_tokens: 600 };
   for (let t = 0; t < 4; t++) {
     const r = await fetch((process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1') + '/chat/completions', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + KEY }, body: JSON.stringify(body) });
     if (r.status === 429 || r.status >= 500) { await sleep(8000 * (t + 1)); continue; }
-    const j = await r.json(); if (!r.ok) throw new Error('IA: ' + ((j.error && j.error.message) || r.status));
+    const j = await r.json().catch(() => ({})); if (!r.ok) { const msg = (j.error && j.error.message) || r.status; if (MI < MODELS.length - 1 && [400, 402, 404].includes(r.status)) { MI++; body.model = MODELS[MI]; console.log('Cambio de modelo a', MODELS[MI], '(', msg, ')'); continue; } throw new Error('IA: ' + msg); }
     const tc = (((j.choices || [])[0] || {}).message || {}).tool_calls;
     if (!tc || !tc[0]) return null;
     let args = {}; try { args = JSON.parse(tc[0].function.arguments || '{}'); } catch (_) { /* vacío */ }
@@ -40,19 +41,26 @@ async function gemini(parts) {
 }
 const toJson = s => { const o = { type: String(s.type).toLowerCase() }; if (s.properties) { o.properties = {}; for (const k in s.properties) o.properties[k] = toJson(s.properties[k]); } if (s.required) o.required = s.required; return o; };
 async function buscar(page, d) {
-  const q = (d.comercio || '') + ' facturación electrónica ticket México';
-  const bad = /wikipedia|facebook|youtube|instagram|tiktok|twitter|x\.com|reddit|pinterest|linkedin|mercadolibre|amazon\./i;
+  const com = String(d.comercio || '').trim();
+  const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+  const key = norm(com), words = com.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter(w => w.length > 2);
+  const bad = /wikipedia|facebook|youtube|instagram|tiktok|twitter|x\.com|reddit|pinterest|linkedin|mercadolibre|amazon\.|merriam|wordreference|rae\.es|dictionary|diccionario|definicion|significado|google\.|bing\.|duckduckgo|yelp|tripadvisor|glassdoor|indeed|computrabajo|opinion|infobae|milenio|eluniversal/i;
   const out = [];
   const add = u => { try { const h = new URL(u); if (!/^https?:$/.test(h.protocol) || bad.test(h.hostname) || out.some(x => new URL(x).hostname === h.hostname && new URL(x).pathname === h.pathname)) return; out.push(h.href); } catch (_) {} };
-  for (const url of ['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), 'https://www.bing.com/search?q=' + encodeURIComponent(q)]) {
-    try {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      const links = await page.evaluate(() => [...document.querySelectorAll('a.result__a, li.b_algo h2 a')].map(a => a.href));
-      for (const l of links) { let u = l; try { const x = new URL(l); if (x.searchParams.get('uddg')) u = x.searchParams.get('uddg'); } catch (_) {} add(u); }
-    } catch (_) {}
-    if (out.length >= 4) break;
+  const unwrap = l => { try { const x = new URL(l); if (x.searchParams.get('uddg')) return x.searchParams.get('uddg'); if (/bing\.com$/.test(x.hostname) && x.searchParams.get('u')) { const v = x.searchParams.get('u'); if (/^a1/.test(v)) return Buffer.from(v.slice(2).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } } catch (_) {} return l; };
+  const queries = [com + ' facturación electrónica clientes', com + ' facturar ticket cfdi', com + ' portal de facturación México'];
+  for (const q of queries) {
+    for (const url of ['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), 'https://www.bing.com/search?q=' + encodeURIComponent(q)]) {
+      try {
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        const links = await page.evaluate(() => [...document.querySelectorAll('a.result__a, li.b_algo h2 a')].map(a => a.href));
+        for (const l of links) add(unwrap(l));
+      } catch (_) {}
+    }
+    if (out.length >= 6) break;
   }
-  return out.slice(0, 5);
+  const score = u => { const h = new URL(u), t = norm(h.hostname + h.pathname); let s = 0; if (key && t.includes(key)) s += 5; words.forEach(w => { if (t.includes(w)) s += 2; }); if (/factur|cfdi|invoice/.test(t)) s += 2; return s; };
+  return out.map(u => [score(u), u]).sort((p, q) => q[0] - p[0]).map(x => x[1]).slice(0, 5);
 }
 async function run(job) {
   await upd(job.id, { estado: 'trabajando', mensaje: 'Abriendo el portal…' });
