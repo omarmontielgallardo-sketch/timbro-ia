@@ -40,6 +40,7 @@ async function gemini(parts) {
   throw new Error('La IA gratuita alcanzó su límite. Intenta en unos minutos.');
 }
 const toJson = s => { const o = { type: String(s.type).toLowerCase() }; if (s.properties) { o.properties = {}; for (const k in s.properties) o.properties[k] = toJson(s.properties[k]); } if (s.required) o.required = s.required; return o; };
+const CONOCIDOS = [[/carne\s*-?\s*mart/i, 'https://ux.uxserv.com.mx:4430/neptune/facturacion/ZNAD_PORTAL_FACTURACION_V2.html?sap-client=100']];
 async function buscar(page, d) {
   const com = String(d.comercio || '').trim();
   const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
@@ -48,7 +49,8 @@ async function buscar(page, d) {
   const out = [];
   const add = u => { try { const h = new URL(u); if (!/^https?:$/.test(h.protocol) || bad.test(h.hostname) || out.some(x => new URL(x).hostname === h.hostname && new URL(x).pathname === h.pathname)) return; out.push(h.href); } catch (_) {} };
   const unwrap = l => { try { const x = new URL(l); if (x.searchParams.get('uddg')) return x.searchParams.get('uddg'); if (/bing\.com$/.test(x.hostname) && x.searchParams.get('u')) { const v = x.searchParams.get('u'); if (/^a1/.test(v)) return Buffer.from(v.slice(2).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } } catch (_) {} return l; };
-  const queries = [com + ' facturación electrónica clientes', com + ' facturar ticket cfdi', com + ' portal de facturación México'];
+  const kn = CONOCIDOS.find(([re]) => re.test(com)); if (kn) return [kn[1]];
+  const queries = ['"' + com + '" facturación electrónica', '"' + com + '" facturar ticket cfdi', '"' + com + '" portal de facturación México'];
   for (const q of queries) {
     for (const url of ['https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q), 'https://www.bing.com/search?q=' + encodeURIComponent(q)]) {
       try {
